@@ -2,6 +2,11 @@
 
 本文件记录 RSS Reader 的重要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [未发布] - 2026-12-30
+### 修复
+- 统一 Go 工具链到 1.27.5，更新 `golang.org/x/net` 到 v0.64.0，保留 `govulncheck` 检查。
+- GHCR 镜像发布改由 CI 调用；仅当同一 ref 的测试、vet、漏洞扫描、构建及容器构建均通过时发布，PR 不发布，手动发布同样经过 CI。
+
 ## [未发布] - 2026-11-15
 ### 新增
 - Docker 镜像发布：GitHub Actions 自动构建多架构镜像（linux/amd64、linux/arm64）并发布到 GHCR（`ghcr.io/lcean/rss-reader`，标签 `latest`/`main`/`vX.Y.Z`）；compose 默认拉取已发布镜像，保留源码构建；Dockerfile 新增 `GOPROXY` 构建参数供国内网络加速；README 补充“直接拉镜像部署”与“源码构建”两种快速开始。

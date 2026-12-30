@@ -3,7 +3,7 @@
 > 轻量、自托管的 RSS 聚合与关键词通知服务。
 
 [![CI](https://github.com/LceAn/RSS-Reader/actions/workflows/ci.yml/badge.svg)](https://github.com/LceAn/RSS-Reader/actions/workflows/ci.yml)
-[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
+[![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg?logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -26,7 +26,7 @@ RSS Reader 定时聚合多个 RSS、Atom 或 JSON Feed，在文章标题命中�
 
 ### 本地运行
 
-需要 Go 1.27 或更高版本。
+需要 Go 1.27.5 或更高版本。
 
 ```bash
 git clone https://github.com/LceAn/RSS-Reader.git
@@ -64,7 +64,7 @@ go run .
 
 ### Docker：直接使用已发布镜像（推荐）
 
-多架构镜像（linux/amd64、linux/arm64）由 GitHub Actions 自动构建，`main` 分支每次推送都会发布到 GHCR：
+多架构镜像（linux/amd64、linux/arm64）仅在同一 `main` 提交或 `v*` 标签通过 CI 后发布到 GHCR；手动发布可在对应 ref 上运行 CI 工作流，发布前会重新检查：
 
 ```bash
 docker run -d --name rss-reader \

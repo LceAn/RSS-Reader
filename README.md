@@ -3,7 +3,7 @@
 > Lightweight, self-hosted RSS aggregation and keyword notification service.
 
 [![CI](https://github.com/LceAn/RSS-Reader/actions/workflows/ci.yml/badge.svg)](https://github.com/LceAn/RSS-Reader/actions/workflows/ci.yml)
-[![Go 1.27+](https://img.shields.io/badge/Go-1.27%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
+[![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg?logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -26,7 +26,7 @@ RSS Reader periodically polls multiple RSS, Atom or JSON feeds and sends a notif
 
 ### Run locally
 
-Requires Go 1.27 or later.
+Requires Go 1.27.5 or later.
 
 ```bash
 git clone https://github.com/LceAn/RSS-Reader.git
@@ -64,7 +64,7 @@ Without an administrator password the settings drawer stays read-only.
 
 ### Docker: published image (recommended)
 
-Multi-arch images (linux/amd64, linux/arm64) are built by GitHub Actions and published to GHCR on every push to `main`:
+Multi-arch images (linux/amd64, linux/arm64) are published to GHCR only after CI passes for the same `main` push or `v*` tag. For a manual publish, run the CI workflow on that ref; it runs the checks again:
 
 ```bash
 docker run -d --name rss-reader \

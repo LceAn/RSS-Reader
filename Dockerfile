@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27-alpine AS build
+FROM golang:1.27.5-alpine AS build
 WORKDIR /src
 
 # 国内网络可用 --build-arg GOPROXY=https://goproxy.cn,direct 加速模块下载。
 ARG GOPROXY=https://proxy.golang.org,direct
-ENV GOPROXY=${GOPROXY}
+ENV GOPROXY=${GOPROXY} GOTOOLCHAIN=local
 
 COPY go.mod go.sum ./
 RUN go mod download
