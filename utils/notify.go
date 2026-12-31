@@ -82,12 +82,24 @@ func (limiter *routeLimiter) wait(ctx context.Context, minimumInterval time.Dura
 	return nil
 }
 
-func dispatchNotification(ctx context.Context, callback func(context.Context)) {
+// Bound the number of pending deliveries when a large feed matches many
+// articles. Back pressure applies to feed workers instead of spawning one
+// goroutine for every hit. Cancellation releases a queued URL for retry.
+var notificationSlots = make(chan struct{}, 16)
+
+func dispatchNotification(ctx context.Context, callback func(context.Context)) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case notificationSlots <- struct{}{}:
+	}
 	notificationWaitGroup.Add(1)
 	go func() {
 		defer notificationWaitGroup.Done()
+		defer func() { <-notificationSlots }()
 		callback(ctx)
 	}()
+	return true
 }
 
 func WaitForNotifications(ctx context.Context) error {
@@ -135,6 +147,14 @@ type DingtalkMessageLink struct {
 	Title      string `json:"title"`
 }
 
+func telegramReady(t models.Telegram) bool {
+	return strings.TrimSpace(t.API) != "" && strings.TrimSpace(t.Token) != "" && strings.TrimSpace(t.ChatId) != ""
+}
+
+func anyChannel(n models.Notify) bool {
+	return strings.TrimSpace(n.FeiShu.API) != "" || strings.TrimSpace(n.Dingtalk.Webhook) != "" || telegramReady(n.Telegram)
+}
+
 func Notify(ctx context.Context, msg Message) NotifyResult {
 	if msg.Routes == nil || len(msg.Routes) == 0 {
 		return NotifyResult{Err: fmt.Errorf("no notification routes requested")}
@@ -152,7 +172,7 @@ func Notify(ctx context.Context, msg Message) NotifyResult {
 			}
 			err = sendToFeiShu(ctx, config, msg)
 		case TelegramRoute:
-			if config.Notify.Telegram.Token == "" && config.Notify.Telegram.ChatId == "" && config.Notify.Telegram.API == "" {
+			if !telegramReady(config.Notify.Telegram) {
 				continue
 			}
 			if err = telegramLimiter.wait(ctx, 1500*time.Millisecond); err == nil {
@@ -283,13 +303,43 @@ func requestPost(ctx context.Context, endpoint string, param []byte) error {
 			notifyLogger.Error("http body close err: %+v\n", err)
 		}
 	}(resp.Body)
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
 		return fmt.Errorf("read HTTP response: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("notification API returned status=%q, body=%s", resp.Status, string(body))
+		return fmt.Errorf("notification API returned HTTP %d", resp.StatusCode)
+	}
+	if len(body) > 1<<20 {
+		return fmt.Errorf("notification response too large")
+	}
+	if err := checkProviderReply(body); err != nil {
+		return err
 	}
 	notifyLogger.Info("Notification API response success status=\"%s\"", resp.Status)
+	return nil
+}
+
+// Existing gateways may acknowledge delivery with an empty body or plain text.
+// JSON business failures must never count as a delivered notification. Omit
+// arbitrary upstream text (including credentials) from logs and history.
+func checkProviderReply(body []byte) error {
+	data := bytes.TrimSpace(body)
+	if len(data) == 0 || data[0] != '{' {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return fmt.Errorf("invalid notification response")
+	}
+	if ok, found := fields["ok"]; found && string(ok) != "true" {
+		return fmt.Errorf("notification declined (ok)")
+	}
+	for _, field := range []string{"errcode", "code", "StatusCode"} {
+		value, found := fields[field]
+		if found && string(value) != "0" && string(value) != `"0"` {
+			return fmt.Errorf("notification declined (%s)", field)
+		}
+	}
 	return nil
 }

@@ -3,6 +3,8 @@ package utils
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"rss-reader/globals"
 	"rss-reader/models"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/mmcdole/gofeed"
@@ -106,9 +109,19 @@ func fetchAllFeeds(ctx context.Context, config models.Config) {
 			defer waitGroup.Done()
 			// Bound concurrency so a large subscription list cannot exhaust
 			// sockets, memory or the remote servers at once.
-			semaphore <- struct{}{}
+			select {
+			case semaphore <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-semaphore }()
-			if err := updateFeed(ctx, config, feedURL, formattedTime); err != nil {
+			started := time.Now()
+			feed, cached, err := readSource(ctx, config, feedURL, formattedTime)
+			if ctx.Err() != nil {
+				return
+			}
+			globals.RecordSource(feedURL, started, err == nil, cached)
+			if err != nil {
 				feedLogger.Warn("Failed to fetch feed host=%s, error=%v", endpointForLog(feedURL), networkError(err))
 				globals.RecordFetchFailure(feedURL, refreshInterval, time.Now())
 				atomic.AddInt32(&failed, 1)
@@ -116,52 +129,109 @@ func fetchAllFeeds(ctx context.Context, config models.Config) {
 			}
 			globals.RecordFetchSuccess(feedURL)
 			atomic.AddInt32(&successful, 1)
+			notifyCandidates(ctx, config, feedURL, feed)
 		}()
 	}
 	waitGroup.Wait()
 	globals.FinishFetchCycle(int(successful), int(failed), int(skipped))
 }
 
-func updateFeed(ctx context.Context, config models.Config, feedURL, formattedTime string) error {
+// Bound decompressed input even when a server omits Content-Length.
+const maxFeedBytes = 32 << 20
+
+func readSource(ctx context.Context, config models.Config, feedURL, formattedTime string) (models.Feed, bool, error) {
+	var empty models.Feed
 	feedLogger.Info("Start fetching feed host=%s", endpointForLog(feedURL))
 	requestContext, cancel := context.WithTimeout(ctx, feedRequestTimeout)
 	defer cancel()
-
-	// 抓取走配置代理；上下文负责整体超时，客户端本身不设超时。
 	client, err := ClientForProxy(config.Proxy, 0)
 	if err != nil {
-		return err
+		return empty, false, err
+	}
+	req, err := http.NewRequestWithContext(requestContext, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return empty, false, err
 	}
 	parser := gofeed.NewParser()
-	parser.Client = client
-	result, err := parser.ParseURLWithContext(feedURL, requestContext)
-	if err != nil {
-		return err
+	req.Header.Set("User-Agent", parser.UserAgent)
+	old, found := globals.GetFeed(feedURL)
+	if old.ETag != "" {
+		req.Header.Set("If-None-Match", old.ETag)
 	}
-
-	cache, cacheExists := globals.GetFeed(feedURL)
-	// Only treat the feed as unchanged when both sides have a comparable link:
-	// two empty links would otherwise freeze the cache on stale content.
-	if cacheExists && len(result.Items) > 0 && len(cache.Items) > 0 && result.Items[0].Link != "" && result.Items[0].Link == cache.Items[0].Link {
+	if old.LastModified != "" {
+		req.Header.Set("If-Modified-Since", old.LastModified)
+	}
+	// Validators from one origin should not accompany a cross-origin redirect.
+	transport := *client
+	transport.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("too many feed redirects")
+		}
+		if next.URL.Scheme != req.URL.Scheme || !strings.EqualFold(next.URL.Host, req.URL.Host) {
+			next.Header.Del("If-None-Match")
+			next.Header.Del("If-Modified-Since")
+		}
 		return nil
 	}
-
-	customFeed := models.Feed{
-		Title:  result.Title,
-		Link:   result.Link,
+	response, err := transport.Do(req)
+	if err != nil {
+		return empty, false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotModified && found &&
+		(response.Request.Header.Get("If-None-Match") != "" || response.Request.Header.Get("If-Modified-Since") != "") {
+		return old, true, nil
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return empty, false, fmt.Errorf("feed HTTP status %d", response.StatusCode)
+	}
+	if response.ContentLength > maxFeedBytes {
+		return empty, false, gofeed.ErrResponseTooLarge
+	}
+	body := &io.LimitedReader{R: response.Body, N: maxFeedBytes + 1}
+	result, err := parser.Parse(body)
+	if body.N == 0 {
+		return empty, false, gofeed.ErrResponseTooLarge
+	}
+	if err != nil {
+		return empty, false, err
+	}
+	feed := models.Feed{
+		Title: result.Title, Link: result.Link,
 		Custom: map[string]string{"lastupdate": formattedTime},
 		Items:  make([]models.Item, 0, len(result.Items)),
 	}
-	for _, item := range result.Items {
-		customFeed.Items = append(customFeed.Items, models.Item{
-			Link:        item.Link,
-			Title:       item.Title,
-			Description: item.Description,
-		})
-		checkAndNotify(ctx, config, result, item)
+	if response.Request.URL.Scheme == req.URL.Scheme && strings.EqualFold(response.Request.URL.Host, req.URL.Host) {
+		feed.ETag = response.Header.Get("ETag")
+		feed.LastModified = response.Header.Get("Last-Modified")
 	}
-	globals.SetFeed(feedURL, customFeed)
-	return nil
+	for _, item := range result.Items {
+		if item == nil {
+			continue
+		}
+		feed.Items = append(feed.Items, models.Item{
+			Link: item.Link, Title: item.Title, Description: item.Description, Published: item.PublishedParsed,
+		})
+	}
+	globals.SetFeed(feedURL, feed)
+	return feed, false, nil
+}
+
+// Caching the document is independent from delivery. Re-evaluate the current
+// rules on a 304 as well. Reservations skip pending and delivered canonical URLs.
+func notifyCandidates(ctx context.Context, config models.Config, feedURL string, feed models.Feed) {
+	terms := config.KeywordsFor(feedURL)
+	if len(terms) == 0 || !anyChannel(config.Notify) {
+		return
+	}
+	for _, item := range feed.Items {
+		if ctx.Err() != nil {
+			return
+		}
+		if Matches(item.Title, terms) {
+			checkAndNotify(ctx, config, feed.Title, &gofeed.Item{Title: item.Title, Link: item.Link, PublishedParsed: item.Published})
+		}
+	}
 }
 
 func GetFeeds() []models.Feed {
@@ -240,18 +310,14 @@ func WatchConfigFileChanges(ctx context.Context, filePath string) {
 	}
 }
 
-func checkAndNotify(ctx context.Context, config models.Config, result *gofeed.Feed, item *gofeed.Item) {
-	if !Matches(item.Title, config.Keywords) {
-		return
-	}
-
+func checkAndNotify(ctx context.Context, config models.Config, feedName string, item *gofeed.Item) {
 	link := canonicalLink(item.Link)
 	if link == "" || !globals.ReserveLink(link) {
 		return
 	}
 
 	title := escapeMarkdownV2(item.Title)
-	source := escapeMarkdownV2(result.Title)
+	source := escapeMarkdownV2(feedName)
 	publishTime := item.PublishedParsed
 	if publishTime == nil {
 		now := time.Now()
@@ -266,12 +332,12 @@ func checkAndNotify(ctx context.Context, config models.Config, result *gofeed.Fe
 		escapeMarkdownV2URL(item.Link),
 	)
 
-	feedTitle := strings.TrimSpace(result.Title)
+	feedTitle := strings.TrimSpace(feedName)
 	if feedTitle == "" {
 		feedTitle = endpointForLog(item.Link)
 	}
 
-	dispatchNotification(ctx, func(ctx context.Context) {
+	if !dispatchNotification(ctx, func(ctx context.Context) {
 		notifyResult := Notify(ctx, Message{
 			Routes:   []string{FeiShuRoute, TelegramRoute, DingtalkRoute},
 			Content:  content,
@@ -298,13 +364,18 @@ func checkAndNotify(ctx context.Context, config models.Config, result *gofeed.Fe
 		if err := globals.CommitLink(config.Archives, link); err != nil {
 			notifyLogger.Error("Cannot persist delivered link for host=%s: %v", endpointForLog(link), err)
 		}
-	})
+	}) {
+		globals.ReleaseLink(link)
+	}
 }
 
 // truncateText 限制历史记录字段的长度，避免异常超长的标题或错误信息撑爆内存与日志文件。
 func truncateText(text string, limit int) string {
 	if len(text) <= limit {
 		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
 	}
 	return text[:limit] + "…"
 }

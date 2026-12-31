@@ -188,6 +188,7 @@ func wsHandler(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	wsLogger := utils.NewLogger("WEBSOCKET")
 	wsLogger.Info("Connection opened from %s", r.RemoteAddr)
 
+	lastSentVersion := globals.FeedVersion()
 	initialFeeds := utils.GetFeeds()
 	if len(initialFeeds) > 0 {
 		_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
@@ -201,7 +202,6 @@ func wsHandler(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	}
 	lastSentFeeds := initialFeeds
 	initialFeedsSent := len(initialFeeds) > 0
-	lastSentVersion := globals.FeedVersion()
 
 	statusTicker := time.NewTicker(1 * time.Second)
 	defer statusTicker.Stop()
@@ -246,7 +246,7 @@ func wsHandler(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 		shouldCheckUpdate := pushMinutes > 0 && !time.Now().Before(nextFeedPush)
 		if shouldSendInitial || (shouldCheckUpdate && versionChanged) {
 			currentFeeds := utils.GetFeeds()
-			if len(currentFeeds) > 0 && !feedsAreEqual(lastSentFeeds, currentFeeds) {
+			if !feedsAreEqual(lastSentFeeds, currentFeeds) {
 				_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 				if err := conn.WriteJSON(map[string]interface{}{
 					"type": "feeds",
@@ -278,13 +278,8 @@ func feedsAreEqual(a, b []models.Feed) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Link != b[i].Link || len(a[i].Items) != len(b[i].Items) {
+		if !a[i].SameDisplay(b[i]) {
 			return false
-		}
-		if len(a[i].Items) > 0 && len(b[i].Items) > 0 {
-			if a[i].Items[0].Link != b[i].Items[0].Link {
-				return false
-			}
 		}
 	}
 	return true

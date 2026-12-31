@@ -86,6 +86,7 @@ func ReloadConfig() error {
 
 	// 配置已变化：清空失败退避，让新增/修改的订阅立即按正常节奏参与抓取。
 	ResetFeedBackoff()
+	pruneSourceStats(configuredURLs)
 
 	return nil
 }
@@ -105,8 +106,14 @@ func GetFeed(feedURL string) (models.Feed, bool) {
 
 func SetFeed(feedURL string, feed models.Feed) {
 	feedMu.Lock()
+	defer feedMu.Unlock()
+	old, found := feeds[feedURL]
+	if found && feed.SameDisplay(old) {
+		feed.Custom = old.Custom
+		feeds[feedURL] = feed
+		return
+	}
 	feeds[feedURL] = feed
-	feedMu.Unlock()
 	atomic.AddUint64(&feedVersion, 1)
 }
 

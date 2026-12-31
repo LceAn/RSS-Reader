@@ -26,14 +26,16 @@ const (
 )
 
 type editableConfig struct {
-	Feeds          []string              `json:"feeds"`
-	Keywords       []string              `json:"keywords"`
-	Refresh        int                   `json:"refresh"`
-	AutoUpdatePush int                   `json:"autoUpdatePush"`
-	ListHeight     int                   `json:"listHeight"`
-	Proxy          string                `json:"proxy"`
-	ProxyManaged   bool                  `json:"proxyManaged"`
-	Notify         *editableNotifyConfig `json:"notify,omitempty"`
+	FeedKeywords   map[string][]string    `json:"feedKeywords"`
+	FeedStats      []globals.SourceStatus `json:"feedStats,omitempty"`
+	Feeds          []string               `json:"feeds"`
+	Keywords       []string               `json:"keywords"`
+	Refresh        int                    `json:"refresh"`
+	AutoUpdatePush int                    `json:"autoUpdatePush"`
+	ListHeight     int                    `json:"listHeight"`
+	Proxy          string                 `json:"proxy"`
+	ProxyManaged   bool                   `json:"proxyManaged"`
+	Notify         *editableNotifyConfig  `json:"notify,omitempty"`
 }
 
 type editableNotifyConfig struct {
@@ -109,7 +111,9 @@ func (service *adminService) getEditableConfig(w http.ResponseWriter) {
 		return
 	}
 	w.Header().Set("ETag", quoteETag(revision))
-	writeJSON(w, http.StatusOK, editableConfigFromModel(runtimeConfig))
+	view := editableConfigFromModel(runtimeConfig)
+	view.FeedStats = globals.SourceSnapshots(runtimeConfig.Values)
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (service *adminService) putEditableConfig(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +149,10 @@ func (service *adminService) putEditableConfig(w http.ResponseWriter, r *http.Re
 	originalConfig := fileConfig.Clone()
 	fileConfig.Values = append([]string(nil), update.Feeds...)
 	fileConfig.Keywords = append([]string(nil), update.Keywords...)
+	// A client predating per-source rules omits this field.
+	if update.FeedKeywords != nil {
+		fileConfig.FeedKeywords = update.FeedKeywords
+	}
 	fileConfig.ReFresh = update.Refresh
 	fileConfig.AutoUpdatePush = update.AutoUpdatePush
 	fileConfig.ListHeight = update.ListHeight
@@ -181,6 +189,7 @@ func (service *adminService) putEditableConfig(w http.ResponseWriter, r *http.Re
 	// remain memory-only.
 	fileConfig.Values = append([]string(nil), runtimeCandidate.Values...)
 	fileConfig.Keywords = append([]string(nil), runtimeCandidate.Keywords...)
+	fileConfig.FeedKeywords = runtimeCandidate.FeedKeywords
 	fileConfig.ReFresh = runtimeCandidate.ReFresh
 	fileConfig.AutoUpdatePush = runtimeCandidate.AutoUpdatePush
 	fileConfig.ListHeight = runtimeCandidate.ListHeight
@@ -226,6 +235,7 @@ func loadConfigDocument(path string) (models.Config, models.Config, string, erro
 
 func editableConfigFromModel(config models.Config) editableConfig {
 	return editableConfig{
+		FeedKeywords:   config.FeedKeywords,
 		Feeds:          append(make([]string, 0, len(config.Values)), config.Values...),
 		Keywords:       append(make([]string, 0, len(config.Keywords)), config.Keywords...),
 		Refresh:        config.ReFresh,
@@ -284,6 +294,19 @@ func validateEditableConfig(config editableConfig) error {
 	for _, feedURL := range config.Feeds {
 		if len(feedURL) > maximumFeedURLLength {
 			return fmt.Errorf("订阅地址不能超过 %d 个字符", maximumFeedURLLength)
+		}
+	}
+	if len(config.FeedKeywords) > maximumEditableFeeds {
+		return fmt.Errorf("订阅规则过多")
+	}
+	for _, terms := range config.FeedKeywords {
+		if len(terms) > maximumEditableKeywords {
+			return fmt.Errorf("每个订阅源最多设置 %d 个关键词", maximumEditableKeywords)
+		}
+		for _, term := range terms {
+			if len(term) > maximumKeywordLength {
+				return fmt.Errorf("单源关键词不能超过 %d 字节", maximumKeywordLength)
+			}
 		}
 	}
 	for _, keyword := range config.Keywords {

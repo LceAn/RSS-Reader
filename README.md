@@ -14,7 +14,7 @@ RSS Reader periodically polls multiple RSS, Atom or JSON feeds and sends a notif
 ## Features
 
 - **Concurrent fetching**: multiple feeds are fetched concurrently (up to 8 at a time) while only one refresh round runs at a time. A source that fails 3 times in a row backs off automatically (refresh interval times the failure count, capped at 60 minutes) and recovers on its next success.
-- **Global keyword matching**: article titles are matched against the keyword list, case-insensitively. Blank entries are ignored and duplicates merged when the config is loaded.
+- **Global and per-feed keywords**: article titles are matched against the keyword list, case-insensitively. Blank entries are ignored and duplicates merged when the config is loaded.
 - **Three notification channels**: Telegram, Feishu and DingTalk, several of them active at once. A link is written to the archive only after at least one channel accepts the notification, so failed deliveries are retried on later rounds.
 - **Live web UI without a build step**: Vue 3 + WebSocket interface embedded in the binary; no Node.js, bundler or external CDN.
 - **Web administration**: optional single-administrator login to edit feeds, keywords, refresh interval, push interval, list height and notification channels in the settings drawer. Listen address, port and archive path stay read-only.
@@ -121,6 +121,23 @@ curl -b cookies.txt -H "X-CSRF-Token: $CSRF" -H "If-Match: $ETAG" \
   --data-binary @subscriptions.opml http://127.0.0.1:8080/api/admin/opml
 ```
 
+### Per-feed rules and status
+
+Open **设置 → 编辑 → 订阅源**. Use **跟随全局** by default, **自定义关键词** to enter one title term per line, or **静音** to read without notifications. A rule replaces the global list for that URL. For example, this excerpt sends alerts for releases from one feed while keeping the second quiet.
+
+```json
+{
+  "values": ["https://example.org/news.xml", "https://example.org/reading.xml"],
+  "keywords": ["weekly"],
+  "feedKeywords": {
+    "https://example.org/news.xml": ["release", "update"],
+    "https://example.org/reading.xml": []
+  }
+}
+```
+
+The authenticated editor shows the last fetch, duration, success rate, conditional cache hits and retry time at load. Counters reset on restart, exclude skipped attempts and count a valid HTTP 304 as success. RSS, Atom and JSON documents are limited to 32 MiB after decompression. Validators stay in memory. A pinned first item no longer hides later changes. Cached articles are checked against the current rules, including deliveries awaiting retry. Enabling a channel or changing keywords can therefore match older articles still in a feed. Already archived links remain excluded. OPML carries subscription addresses only.
+
 ### Push history
 
 Every keyword hit that attempts a notification delivery (success or failure) is recorded with time, feed, title, link, success flag and failure summary. After login the settings drawer shows a push history section. Records are appended as JSONL to `notifications.jsonl` in the same directory as the archive file, restored automatically after a restart, and the in-memory buffer keeps the latest 200. Records never contain notification secrets.
@@ -160,6 +177,7 @@ The full template is [`config.example.json`](config.example.json).
 | `autoUpdatePush` | number | Page content check interval in minutes; `0` disables further pushes |
 | `listHeight` | number | Height of each feed list in the reading page, `240`–`1600` px; narrow screens clamp it to 62% of the viewport height |
 | `proxy` | string | Outbound proxy for fetching and notifications (`http://`, `https://`, `socks5://`, `socks5h://`), empty for direct connections; hot-reloadable and editable in the admin page; `localhost` / `127.0.0.1` always connect directly |
+| `feedKeywords` | object | Optional exact feed URL → keyword array. Omit a URL to inherit global keywords, set `[]` to mute, or give a replacement list. |
 | `keywords` | string[] | Watched keywords for article titles; matching any one starts the notification flow |
 | `notify` | object | Telegram, Feishu and DingTalk settings |
 | `archives` | string | Local archive file for links that were notified successfully |

@@ -386,9 +386,31 @@
                     <section class="settings-section editor-section">
                         <div class="settings-section-title"><h3>订阅源 <span>{{ adminConfig.feeds.length }}</span></h3></div>
                         <div class="editor-rows">
-                            <div class="editor-row feed-editor-row" v-for="(feed, index) in adminConfig.feeds" :key="`feed-${index}`">
-                                <input v-model="adminConfig.feeds[index]" type="url" maxlength="2048" placeholder="https://example.com/feed.xml" :aria-label="`订阅源 ${index + 1}`">
-                                <button class="remove-row" type="button" title="删除订阅源" :aria-label="`删除订阅源 ${index + 1}`" @click="removeFeed(index)">&times;</button>
+                            <p class="source-hint">默认继承全局关键词。自定义只匹配本源的标题，静音仍更新文章。抓取统计从本次启动算起，跳过的轮次不计入成功率。</p>
+                            <div class="source-row" v-for="(feed, index) in adminConfig.feeds" :key="`feed-${index}`">
+                                <div class="editor-row feed-editor-row">
+                                    <input v-model="adminConfig.feeds[index]" type="url" maxlength="2048" placeholder="https://example.com/feed.xml" :aria-label="`订阅源 ${index + 1}`">
+                                    <button class="remove-row" type="button" title="删除订阅源" :aria-label="`删除订阅源 ${index + 1}`" @click="removeFeed(index)">&times;</button>
+                                </div>
+                                <div class="rule-head">
+                                    <label :for="`source-mode-${index}`">通知规则</label>
+                                    <select :id="`source-mode-${index}`" v-model="adminConfig.rules[index].mode" :aria-label="`订阅源 ${index + 1} 通知规则`">
+                                        <option value="inherit">跟随全局</option>
+                                        <option value="custom">自定义关键词</option>
+                                        <option value="mute">静音</option>
+                                    </select>
+                                </div>
+                                <textarea v-if="adminConfig.rules[index].mode === 'custom'" rows="3" v-model="adminConfig.rules[index].text"
+                                          placeholder="每行一个关键词" :aria-label="`订阅源 ${index + 1} 关键词，每行一个`" required></textarea>
+                                <div v-if="sourceStat(feed)" class="source-stats">
+                                    <span :class="sourceStat(feed).lastOk ? 'source-ok' : 'source-fail'">{{ sourceStat(feed).lastOk ? '成功' : '失败' }}</span>
+                                    <span>成功率 {{ Math.round(100 * sourceStat(feed).successes / sourceStat(feed).attempts) }}% · 共 {{ sourceStat(feed).attempts }} 次</span>
+                                    <span>{{ sourceStat(feed).latencyMs }} ms</span>
+                                    <span>上次 {{ formatHistoryTime(sourceStat(feed).lastAt * 1000) }}</span>
+                                    <span v-if="sourceStat(feed).notModified">复用 {{ sourceStat(feed).notModified }} 次</span>
+                                    <span v-if="sourceStat(feed).retryAt" class="source-fail">退避至 {{ formatHistoryTime(sourceStat(feed).retryAt * 1000) }}</span>
+                                </div>
+                                <small v-else class="source-hint">暂无抓取记录</small>
                             </div>
                             <button class="add-row" type="button" @click="addFeed"><span aria-hidden="true">+</span> 添加订阅源</button>
                             <div class="opml-actions">
@@ -707,6 +729,13 @@
                     proxyManaged: Boolean(data.proxyManaged),
                     notify: this.normalizeNotificationConfig(data.notify),
                 };
+                editableConfig.rules = editableConfig.feeds.map(url => {
+                    const terms = data.feedKeywords?.[url];
+                    return Array.isArray(terms)
+                        ? {mode: terms.length ? 'custom' : 'mute', text: terms.join('\n')}
+                        : {mode: 'inherit', text: ''};
+                });
+                editableConfig.stats = Object.fromEntries(editableConfig.feeds.map((url, i) => [url, data.feedStats?.[i]]));
                 this.adminConfig = editableConfig;
                 this.adminOriginal = this.editablePayload(editableConfig);
                 this.adminETag = response.headers.get('ETag') || '';
@@ -727,6 +756,7 @@
                 });
             },
             resetAdminView() {
+                this.history = [];
                 this.loginVisible = false;
                 this.adminPassword = '';
                 this.loginError = '';
@@ -741,12 +771,18 @@
             removeKeyword(index) {
                 this.adminConfig.keywords.splice(index, 1);
             },
+            sourceStat(url) {
+                const metrics = this.adminConfig?.stats?.[String(url).trim()];
+                return metrics?.attempts ? metrics : null;
+            },
             addFeed() {
                 this.adminConfig.feeds.push('');
+                this.adminConfig.rules.push({mode: 'inherit', text: ''});
                 this.$nextTick(() => this.focusLastEditorInput('.feed-editor-row input'));
             },
             removeFeed(index) {
                 this.adminConfig.feeds.splice(index, 1);
+                this.adminConfig.rules.splice(index, 1);
             },
             async exportOPML() {
                 if (this.opmlExporting || this.opmlImporting) return;
@@ -938,7 +974,15 @@
                 return configured ? '已配置，留空保留' : fallback;
             },
             editablePayload(config) {
+                const rules = Object.create(null);
+                config.feeds.forEach((raw, index) => {
+                    const url = String(raw).trim();
+                    const rule = config.rules[index];
+                    if (!url || rule.mode === 'inherit') return;
+                    rules[url] = rule.mode === 'mute' ? [] : rule.text.split(/\r?\n/).map(term => term.trim()).filter(Boolean);
+                });
                 return {
+                    feedKeywords: rules,
                     feeds: config.feeds.map(value => String(value).trim()).filter(Boolean),
                     keywords: config.keywords.map(value => String(value).trim()).filter(Boolean),
                     refresh: Number(config.refresh),
@@ -970,6 +1014,13 @@
                 this.saveError = '';
                 const payload = this.editablePayload(this.adminConfig);
                 try {
+                    if (new Set(payload.feeds).size !== payload.feeds.length) {
+                        throw new Error('存在重复的订阅地址，请合并后再保存');
+                    }
+                    if (this.adminConfig.rules.some((rule, i) => rule.mode === 'custom' &&
+                            this.adminConfig.feeds[i].trim() && !rule.text.trim())) {
+                        throw new Error('请填写本源关键词，或明确选择静音');
+                    }
                     const response = await fetch('/api/admin/config', {
                         method: 'PUT',
                         headers: {

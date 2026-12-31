@@ -12,6 +12,61 @@ const (
 	backoffCapMinutes = 60 * time.Minute
 )
 
+// SourceStatus contains no URL or upstream response. Only the authenticated
+// configuration view returns these snapshots, in subscription order.
+type SourceStatus struct {
+	Attempts    uint64 `json:"attempts"`
+	Successes   uint64 `json:"successes"`
+	NotModified uint64 `json:"notModified"`
+	LatencyMS   int64  `json:"latencyMs"`
+	LastAt      int64  `json:"lastAt"`
+	LastOK      bool   `json:"lastOk"`
+	RetryAt     int64  `json:"retryAt,omitempty"`
+}
+
+var sourceStats = make(map[string]SourceStatus)
+
+func RecordSource(url string, start time.Time, ok, cached bool) {
+	backoffMu.Lock()
+	defer backoffMu.Unlock()
+	item := sourceStats[url]
+	item.Attempts++
+	if ok {
+		item.Successes++
+	}
+	if cached {
+		item.NotModified++
+	}
+	item.LastOK = ok
+	item.LastAt = time.Now().Unix()
+	item.LatencyMS = time.Since(start).Milliseconds()
+	sourceStats[url] = item
+}
+
+func SourceSnapshots(urls []string) []SourceStatus {
+	backoffMu.Lock()
+	defer backoffMu.Unlock()
+	now := time.Now()
+	result := make([]SourceStatus, len(urls))
+	for i, url := range urls {
+		result[i] = sourceStats[url]
+		if b := backoffs[url]; b != nil && b.until.After(now) {
+			result[i].RetryAt = b.until.Unix()
+		}
+	}
+	return result
+}
+
+func pruneSourceStats(configured map[string]struct{}) {
+	backoffMu.Lock()
+	defer backoffMu.Unlock()
+	for url := range sourceStats {
+		if _, ok := configured[url]; !ok {
+			delete(sourceStats, url)
+		}
+	}
+}
+
 type feedBackoff struct {
 	consecutiveFailures int
 	until               time.Time

@@ -120,10 +120,12 @@ type Config struct {
 	Github_author_url       string `json:"github_author_url"`
 	Github_author_url_name  string `json:"github_author_url_name"`
 
-	Keywords []string `json:"keywords"`        // 关键词
-	Notify   Notify   `json:"notify"`          // 通知方式
-	Archives string   `json:"archives"`        // 通知方式
-	Proxy    string   `json:"proxy,omitempty"` // 抓取与通知出站代理（http/https/socks5），空为直连
+	// Missing key inherits global keywords. An explicit empty list mutes a feed.
+	FeedKeywords map[string][]string `json:"feedKeywords,omitempty"`
+	Keywords     []string            `json:"keywords"`        // 关键词
+	Notify       Notify              `json:"notify"`          // 通知方式
+	Archives     string              `json:"archives"`        // 通知方式
+	Proxy        string              `json:"proxy,omitempty"` // 抓取与通知出站代理（http/https/socks5），空为直连
 }
 
 // Normalize applies safe defaults, removes duplicate entries, and validates
@@ -172,9 +174,28 @@ func (c *Config) Normalize() error {
 	}
 	c.Values = values
 
-	seenKeywords := make(map[string]struct{}, len(c.Keywords))
-	keywords := make([]string, 0, len(c.Keywords))
-	for _, rawKeyword := range c.Keywords {
+	c.Keywords = normalizeKeywords(c.Keywords)
+	rules := make(map[string][]string)
+	for _, feedURL := range values {
+		if terms, ok := c.FeedKeywords[feedURL]; ok {
+			rules[feedURL] = normalizeKeywords(terms)
+		}
+	}
+	c.FeedKeywords = rules
+	return nil
+}
+
+func (c Config) KeywordsFor(feedURL string) []string {
+	if keywords, exists := c.FeedKeywords[feedURL]; exists {
+		return keywords
+	}
+	return c.Keywords
+}
+
+func normalizeKeywords(input []string) []string {
+	seenKeywords := make(map[string]struct{}, len(input))
+	keywords := make([]string, 0, len(input))
+	for _, rawKeyword := range input {
 		keyword := strings.TrimSpace(rawKeyword)
 		if keyword == "" {
 			continue
@@ -186,9 +207,7 @@ func (c *Config) Normalize() error {
 		seenKeywords[key] = struct{}{}
 		keywords = append(keywords, keyword)
 	}
-	c.Keywords = keywords
-
-	return nil
+	return keywords
 }
 
 // Clone returns a copy whose slices can be safely used without sharing the
@@ -196,6 +215,13 @@ func (c *Config) Normalize() error {
 func (c Config) Clone() Config {
 	c.Values = append([]string(nil), c.Values...)
 	c.Keywords = append([]string(nil), c.Keywords...)
+	if c.FeedKeywords != nil {
+		rules := make(map[string][]string, len(c.FeedKeywords))
+		for key, terms := range c.FeedKeywords {
+			rules[key] = append([]string{}, terms...)
+		}
+		c.FeedKeywords = rules
+	}
 	return c
 }
 
